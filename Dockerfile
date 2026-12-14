@@ -44,6 +44,8 @@ ADD --chmod=0644 --checksum=sha256:be19298184f1a2577eb20e4689f1e2b315cbf474c39e1
 ADD --chmod=0644 --checksum=sha256:071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d \
     https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/mmproj-Kokoro-82M-F16.gguf \
     /opt/models/mmproj-Kokoro-82M-F16.gguf
+# ADD --chmod also gave the new directory /opt/models mode 0644 (no search bit), so the user kokoro could not open the files.
+RUN chmod 0755 /opt/models
 COPY --from=llama /opt/llama/bin/ /opt/llama/bin/
 RUN useradd --system --uid 10001 --no-create-home --home-dir /nonexistent kokoro
 ENV PATH=/opt/llama/bin:$PATH
