@@ -108,7 +108,7 @@ a GPU or an ARM CPU.
 Test a CPU build (needs only Docker):
 
 ```sh
-tests/smoke-test.sh tts-gateway:<short commit SHA>-cpu@sha256:<digest>
+tests/smoke-test.sh tts-gateway:cpu
 ```
 
 The smoke test starts the image read-only on an internal Docker network and speaks a reply of about 600 characters.
