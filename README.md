@@ -25,7 +25,7 @@ CPU variant, on an arm64 host:
 ```sh
 docker run -d --name tts-gateway -p 127.0.0.1:8880:8880 \
   --read-only --tmpfs /tmp:size=64m --memory 3g --cap-drop ALL --security-opt no-new-privileges:true \
-  ghcr.io/drmeosch/tts-gateway:cpu
+  ghcr.io/drmeosch/tts-gateway:<short commit SHA>-cpu@sha256:<digest>
 ```
 
 CUDA variant, on an amd64 host with an NVIDIA driver for CUDA 12 and the
@@ -34,7 +34,7 @@ CUDA variant, on an amd64 host with an NVIDIA driver for CUDA 12 and the
 ```sh
 docker run -d --name tts-gateway --gpus all -p 127.0.0.1:8880:8880 \
   --read-only --tmpfs /tmp:size=64m --memory 3g --cap-drop ALL --security-opt no-new-privileges:true \
-  ghcr.io/drmeosch/tts-gateway:cuda
+  ghcr.io/drmeosch/tts-gateway:<short commit SHA>-cuda@sha256:<digest>
 ```
 
 The server has no authentication: keep the port on a private network or behind a proxy that checks keys, as above
@@ -79,25 +79,17 @@ The image starts `llama-server` with:
 | `-ub 128` | A long reply is spoken in short segments (cut at sentence ends, at commas if needed), so the vocoder's graph and memory pool stay small. That is what lets Kokoro fit on a 2 GB GPU next to another model. The audio gets short pauses at the cuts. |
 | `--sleep-idle-seconds 300` | After 5 idle minutes the server frees the model, the graph and the memory pool; on the GPU only the CUDA context stays. The next request reloads them first, which makes it a little slower. |
 
-The `cuda` variant also sets these environment variables:
-
-| Variable | Why |
-| --- | --- |
-| `LLAMA_ARG_N_GPU_LAYERS=all` | All layers on the GPU. |
-| `LLAMA_ARG_FIT=off` | llama.cpp's automatic fit would move layers to the CPU when the GPU is nearly full. Without it, a GPU that is too full makes the load fail and the container turns unhealthy, instead of Kokoro silently running on the CPU. |
-
 Arguments after the image name are appended to the command line and override the flags above (the last value wins),
-for example `--sleep-idle-seconds 900`. Command-line arguments also override the environment variables, as does
-`docker run -e`.
+for example `--sleep-idle-seconds 900`. A deployment that wants all layers on the GPU and no automatic fit passes `--n-gpu-layers all --fit off` after the
+image name.
 
 ## Image tags
 
 Images are published to `ghcr.io/drmeosch/tts-gateway` by every push to `main` that changes the image:
 
-| Tag | Moves | Content |
-| --- | --- | --- |
-| `cuda`, `cpu` | yes | The latest build of each variant. |
-| `<short commit SHA>-cuda`, `<short commit SHA>-cpu` | no | The build of that commit. |
+| Tag | Content |
+| --- | --- |
+| `<short commit SHA>-cuda`, `<short commit SHA>-cpu` | The build of that commit. |
 
 Each run prints the exact references, `ghcr.io/drmeosch/tts-gateway:<tag>@sha256:<digest>`, in its summary. For a
 deployment, use such a reference with its digest: it always names the same image, even if a tag is pushed again.
@@ -116,7 +108,7 @@ a GPU or an ARM CPU.
 Test a CPU build (needs only Docker):
 
 ```sh
-tests/smoke-test.sh tts-gateway:cpu
+tests/smoke-test.sh tts-gateway:<short commit SHA>-cpu@sha256:<digest>
 ```
 
 The smoke test starts the image read-only on an internal Docker network and speaks a reply of about 600 characters.

@@ -6,7 +6,7 @@ name: Image
 #         libraries and accepts its command line and environment.
 #   cpu   linux/arm64. tests/smoke-test.sh speaks an English reply through llama-server's /v1/audio/speech.
 # Pull requests and manual runs build and test only. A push to main also publishes both variants to
-# ghcr.io/drmeosch/tts-gateway, tagged <variant> and <short commit SHA>-<variant>, from the exact images that were
+# ghcr.io/drmeosch/tts-gateway, tagged <short commit SHA>-<variant>, from the exact images that were
 # tested, and prints the "<repository>:<tag>@sha256:<digest>" references in the run summary.
 on:
   push:
@@ -95,7 +95,7 @@ jobs:
           if docker run --rm --entrypoint sh "$LOCAL" -c 'ldd /opt/llama/bin/llama-server' | grep 'not found'; then
             echo "::error::llama-server misses libraries"; exit 1
           fi
-          # Parses the image's environment (all layers on the GPU, no automatic fit) and its whole command line
+          # Parses the image's whole command line
           docker run --rm "$LOCAL" --version
 
       - name: Speak
@@ -150,7 +150,7 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           digest=
-          for tag in "${GITHUB_SHA::7}-$VARIANT" "$VARIANT"; do
+          for tag in "${GITHUB_SHA::7}-$VARIANT"; do
             docker tag "$LOCAL" "$IMAGE:$tag"
             docker push --quiet "$IMAGE:$tag"
             pushed=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{.Manifest.Digest}}')

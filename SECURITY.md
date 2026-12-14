@@ -19,7 +19,7 @@ A vulnerability in llama.cpp, Kokoro-82M, the CUDA runtime or an Ubuntu package 
 
 ## Supported versions
 
-The project is in alpha. Only the latest images (the tags `cuda` and `cpu`) get fixes.
+The project is in alpha. Only the latest published images get fixes.
 
 ## Running the image safely
 

@@ -15,11 +15,6 @@ FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d150
 FROM nvidia/cuda:12.9.2-devel-ubuntu24.04@sha256:16656a1ef115bca9e1f820c6349876f1486d2b3c9a0e615773799fe402960dc5 AS build-cuda
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base-cpu
 FROM nvidia/cuda:12.9.2-runtime-ubuntu24.04@sha256:6d2a0dabc50c3bf14d27fc66822b6b1f94a325807ace17bd1997762307790587 AS base-cuda
-# All layers on the GPU, and llama.cpp's automatic fit (which would move layers to the CPU when the GPU is nearly
-# full) off: on a GPU that is too full the load fails and the container turns unhealthy, instead of Kokoro silently
-# running on the CPU. llama-server reads these variables before its command line, so arguments still override them.
-ENV LLAMA_ARG_N_GPU_LAYERS=all \
-    LLAMA_ARG_FIT=off
 
 # llama-server from llama.cpp release b12494, the first release with Kokoro (and /v1/audio/speech), by its commit.
 FROM build-${VARIANT} AS llama
@@ -43,13 +38,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 curl \
     && rm -rf /var/lib/apt/lists/*
 # Kokoro-82M (Apache-2.0), converted for llama.cpp: the model and the projector that holds the vocoder and the voices.
-ADD --checksum=sha256:be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e \
+ADD --chmod=0644 --checksum=sha256:be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e \
     https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/Kokoro-82M-F32.gguf \
     /opt/models/Kokoro-82M-F32.gguf
-ADD --checksum=sha256:071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d \
+ADD --chmod=0644 --checksum=sha256:071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d \
     https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/mmproj-Kokoro-82M-F16.gguf \
     /opt/models/mmproj-Kokoro-82M-F16.gguf
-RUN chmod 0644 /opt/models/*
 COPY --from=llama /opt/llama/bin/ /opt/llama/bin/
 RUN useradd --system --uid 10001 --no-create-home --home-dir /nonexistent kokoro
 ENV PATH=/opt/llama/bin:$PATH
