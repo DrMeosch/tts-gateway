@@ -94,6 +94,10 @@ Images are published to `ghcr.io/drmeosch/tts-gateway` by every push to `main` t
 Each run prints the exact references, `ghcr.io/drmeosch/tts-gateway:<tag>@sha256:<digest>`, in its summary. For a
 deployment, use such a reference with its digest: it always names the same image, even if a tag is pushed again.
 
+Once both variants are published, the run proposes them to the maintainer's private deployment repository: a pull
+request that changes only the image lines and merges by itself once approved there. It needs the GitHub environment
+`infra-bump` with a GitHub App's credentials; a fork has none, so remove the `bump` job there.
+
 ## Build locally
 
 ```sh
@@ -122,7 +126,7 @@ the server has slept and reloaded the model.
 - [`build-llama-server.sh`](build-llama-server.sh): the llama.cpp build of each variant.
 - [`.github/workflows/image.yml`](.github/workflows/image.yml): builds both variants natively on GitHub-hosted
   runners (`cuda` on amd64, `cpu` on arm64), runs the smoke test on the `cpu` build, checks that the `cuda` build finds
-  all its libraries, and on `main` publishes the tested images.
+  all its libraries, and on `main` publishes the tested images and proposes them to the deployment.
 
 ## Licence
 
