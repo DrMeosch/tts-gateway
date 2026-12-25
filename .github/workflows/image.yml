@@ -7,7 +7,8 @@ name: Image
 #   cpu   linux/arm64. tests/smoke-test.sh speaks an English reply through llama-server's /v1/audio/speech.
 # Pull requests and manual runs build and test only. A push to main also publishes both variants to
 # ghcr.io/drmeosch/tts-gateway, tagged <short commit SHA>-<variant>, from the exact images that were
-# tested, and prints the "<repository>:<tag>@sha256:<digest>" references in the run summary.
+# tested, and prints the "<repository>:<tag>@sha256:<digest>" references in the run summary. After both variants are
+# published, it proposes them to the private deployment repository DrMeosch/infra.
 on:
   push:
     branches: [main]
@@ -16,6 +17,7 @@ on:
       - .dockerignore
       - build-llama-server.sh
       - tests/**
+      - .github/scripts/**
       - .github/workflows/image.yml
   pull_request:
     paths:
@@ -23,6 +25,7 @@ on:
       - .dockerignore
       - build-llama-server.sh
       - tests/**
+      - .github/scripts/**
       - .github/workflows/image.yml
   workflow_dispatch:
 
@@ -30,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.ref }}
+  group: image-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -46,7 +49,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Shell scripts
-        run: shellcheck build-llama-server.sh tests/smoke-test.sh
+        run: shellcheck build-llama-server.sh tests/smoke-test.sh .github/scripts/*.sh
+      - name: Test the deployment update
+        run: .github/scripts/update-pin-test.sh
 
   build:
     strategy:
@@ -129,6 +134,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Each variant sets only its own output
+    outputs:
+      cuda: ${{ steps.push.outputs.cuda }}
+      cpu: ${{ steps.push.outputs.cpu }}
     env:
       VARIANT: ${{ matrix.variant }}
       LOCAL: tts-gateway:${{ matrix.variant }}
@@ -145,28 +154,84 @@ jobs:
           rm "$RUNNER_TEMP/image-$VARIANT.tar.zst"
 
       - name: Push
+        id: push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          digest=
-          for tag in "${GITHUB_SHA::7}-$VARIANT"; do
-            docker tag "$LOCAL" "$IMAGE:$tag"
-            docker push --quiet "$IMAGE:$tag"
-            pushed=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{.Manifest.Digest}}')
-            [[ "$pushed" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $IMAGE:$tag"; exit 1; }
-            [ -z "$digest" ] || [ "$pushed" = "$digest" ] \
-              || { echo "::error::$IMAGE:$tag is $pushed, not $digest"; exit 1; }
-            digest=$pushed
-            echo "$IMAGE:$tag@$digest"
-            echo "- \`$IMAGE:$tag@$digest\`" >> "$RUNNER_TEMP/summary.md"
-          done
+          tag=$IMAGE:${GITHUB_SHA::7}-$VARIANT
+          docker tag "$LOCAL" "$tag"
+          docker push --quiet "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $tag"; exit 1; }
+          echo "$tag@$digest"
+          echo "$VARIANT=$tag@$digest" >> "$GITHUB_OUTPUT"
           {
             echo "### Published $VARIANT image"
             echo
-            cat "$RUNNER_TEMP/summary.md"
+            echo "- \`$tag@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Log out
         if: always()
         run: docker logout ghcr.io
+
+  # One pull request for both variants; if one of them fails to publish, there is none until it is run again
+  bump:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: infra-bump
+    concurrency: infra-image-bump
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ secrets.INFRA_BUMP_APP_ID }}
+          private-key: ${{ secrets.INFRA_BUMP_APP_PRIVATE_KEY }}
+          owner: DrMeosch
+          repositories: infra
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request
+        env:
+          CUDA: ${{ needs.publish.outputs.cuda }}
+          CPU: ${{ needs.publish.outputs.cpu }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          infra=$RUNNER_TEMP/infra
+          branch=bot/image-tts-gateway
+          export GH_TOKEN=$APP_TOKEN
+          gh auth setup-git
+          git clone --quiet --depth 1 --branch master https://github.com/DrMeosch/infra.git "$infra"
+          open_pr() { gh pr list --repo DrMeosch/infra --head "$branch" --base master --json number --jq '.[].number'; }
+          pending=
+          if [ -n "$(open_pr)" ]; then
+            git -C "$infra" fetch --quiet --depth 1 origin "$branch"
+            pending=FETCH_HEAD
+          fi
+          GH_TOKEN=$READ_TOKEN .github/scripts/update-pin.sh "$infra" "$CUDA" "$CPU" "$pending"
+          git -C "$infra" diff --quiet && exit 0
+          git -C "$infra" config user.name "$BOT"
+          git -C "$infra" config user.email "$(gh api "/users/$BOT" --jq .id)+$BOT@users.noreply.github.com"
+          git -C "$infra" checkout --quiet -b "$branch"
+          title="chore(compose): tts-gateway ${GITHUB_SHA::7}"
+          git -C "$infra" commit --quiet -am "$title"
+          git -C "$infra" push --quiet --force origin "$branch"
+          body="Build: https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"$'\n\n## Changelog\n\n'"Changed: tts-gateway ${GITHUB_SHA::7}."
+          cd "$infra"
+          # Asked again: the pull request of an earlier build may have merged while this one was prepared
+          if [ -n "$(open_pr)" ]; then
+            gh pr edit "$branch" --title "$title" --body "$body" > /dev/null
+          else
+            gh pr create --head "$branch" --base master --title "$title" --body "$body" > /dev/null
+          fi
+          gh pr merge "$branch" --auto --merge --match-head-commit "$(git rev-parse HEAD)"
