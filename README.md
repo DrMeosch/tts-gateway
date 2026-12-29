@@ -89,7 +89,8 @@ The image builds llama.cpp with one change,
 [`patches/kokoro-conv-pieces.patch`](patches/kokoro-conv-pieces.patch). The vocoder's convolutions need a scratch copy
 of their input that is many times larger than the input. llama.cpp makes it for a whole segment at once, converts it to
 F32 on GPUs without fast FP16 (Maxwell, Pascal), and its memory pool keeps every buffer it ever allocated. With the
-change, a long convolution is computed in pieces of at most 16 MiB of scratch. The arithmetic is the same.
+change, a long convolution is computed in pieces of at most 16 MiB of scratch (at most 64 pieces, so a very long segment
+gets larger ones). The arithmetic is the same.
 
 GPU memory that `llama-server` allocates (all layers on the GPU, `-ub 128`), counted from its allocation calls without a
 GPU. The CUDA context comes on top, 29 MiB on a Quadro M620:
