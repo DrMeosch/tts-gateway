@@ -28,6 +28,9 @@ RUN git init -q /src \
     && git -C /src fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "refs/tags/$LLAMA_CPP_RELEASE" \
     && [ "$(git -C /src rev-parse FETCH_HEAD^{commit})" = "$LLAMA_CPP_COMMIT" ] \
     && git -C /src checkout -q FETCH_HEAD
+# Less GPU memory for the vocoder (README "Command line and GPU memory"). A release it does not fit fails the build here.
+COPY patches/ /patches/
+RUN git -C /src apply --verbose /patches/*.patch
 COPY build-llama-server.sh /usr/local/bin/
 RUN build-llama-server.sh /src "$VARIANT" /opt/llama/bin
 

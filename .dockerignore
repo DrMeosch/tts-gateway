@@ -1,3 +1,4 @@
-# The build context is only the script the Dockerfile copies
+# The build context is only what the Dockerfile copies
 *
 !build-llama-server.sh
+!patches/
