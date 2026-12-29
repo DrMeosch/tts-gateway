@@ -5,7 +5,7 @@ the largest tensor of the vocoder's graph, and on GPUs without fast FP16 (Maxwel
 F32 in a memory pool that keeps every buffer it ever allocated. The pieces use the same weights and inputs.
 
 diff --git a/tools/mtmd/models/kokoro.cpp b/tools/mtmd/models/kokoro.cpp
-index 1379701..146ef1f 100644
+index 1379701..be6c579 100644
 --- a/tools/mtmd/models/kokoro.cpp
 +++ b/tools/mtmd/models/kokoro.cpp
 @@ -16,6 +16,7 @@ static const int   KOKORO_UPS      = 300;   // samples per F0 step: upsample rat
@@ -40,9 +40,9 @@ index 1379701..146ef1f 100644
 +    ggml_tensor * w = tensor(name + ".weight");
 +    // ggml_conv_1d copies the kernel window of every output step into a scratch tensor (im2col), [K * IC, T_out]. For a whole
 +    // segment that is the largest tensor of the graph, and a backend without fast F16 converts it to F32 in a second buffer.
-+    // So a long output is computed in pieces of a fixed number of steps; the result is the same.
++    // So a long output is computed in pieces; the result is the same. At most 64 pieces, so that the graph fits max_nodes.
 +    const int64_t n_out  = (x->ne[0] + 2 * pad - dil * (w->ne[0] - 1) - 1) / stride + 1;
-+    const int64_t n_step = std::max<int64_t>(1, KOKORO_CONV_SCRATCH / (w->ne[0] * w->ne[1] * (int64_t) sizeof(ggml_fp16_t)));
++    const int64_t n_step = std::max<int64_t>((n_out + 63) / 64, KOKORO_CONV_SCRATCH / (w->ne[0] * w->ne[1] * (int64_t) sizeof(ggml_fp16_t)));
 +    ggml_tensor * y;
 +    if (n_out <= n_step) {
 +        y = ggml_conv_1d(ctx0, w, x, stride, pad, dil);
@@ -65,3 +65,17 @@ index 8025617..160c50b 100644
      ggml_tensor * conv(const std::string & name, ggml_tensor * x, int stride, int pad, int dil) const;
      ggml_tensor * adain(const std::string & name, ggml_tensor * x, ggml_tensor * style) const;
      ggml_tensor * snake(const std::string & name, ggml_tensor * x) const;
+diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
+index 3899223..3df19d8 100644
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -1174,6 +1174,9 @@ struct mtmd_model_loader {
+                     } break;
+                 case PROJECTOR_TYPE_KOKORO:
+                     {
++                        // long convolutions are computed in pieces, see models/kokoro.cpp
++                        model.max_nodes = 65536;
++
+                         hparams.audio_sample_rate = 24000;
+                     } break;
+                 case PROJECTOR_TYPE_PADDLEOCR:
