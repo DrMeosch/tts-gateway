@@ -1,0 +1,81 @@
+Kokoro: compute long convolutions in pieces, so that a spoken segment needs much less GPU memory.
+
+ggml_conv_1d first copies the kernel window of every output step into one scratch tensor. For a whole segment that is
+the largest tensor of the vocoder's graph, and on GPUs without fast FP16 (Maxwell, Pascal) the CUDA backend converts it to
+F32 in a memory pool that keeps every buffer it ever allocated. The pieces use the same weights and inputs.
+
+diff --git a/tools/mtmd/models/kokoro.cpp b/tools/mtmd/models/kokoro.cpp
+index 1379701..be6c579 100644
+--- a/tools/mtmd/models/kokoro.cpp
++++ b/tools/mtmd/models/kokoro.cpp
+@@ -16,6 +16,7 @@ static const int   KOKORO_UPS      = 300;   // samples per F0 step: upsample rat
+ static const int   KOKORO_N_FFT    = 20;
+ static const int   KOKORO_HOP      = 5;
+ static const float KOKORO_SR       = 24000.0f;
++static const int64_t KOKORO_CONV_SCRATCH = 16 * 1024 * 1024; // largest im2col of a convolution, bytes
+ 
+ ggml_tensor * mtmd_graph_kokoro::tensor(const std::string & name) const {
+     const auto it = model.cbx_tensors.find(name);
+@@ -29,9 +30,35 @@ bool mtmd_graph_kokoro::has_tensor(const std::string & name) const {
+     return model.cbx_tensors.find(name) != model.cbx_tensors.end();
+ }
+ 
++// output steps [begin, end) of a convolution over the padded x, in pieces of n_step steps that are joined pairwise
++ggml_tensor * mtmd_graph_kokoro::conv_pieces(ggml_tensor * w, ggml_tensor * x, int stride, int dil, int64_t begin, int64_t end, int64_t n_step) const {
++    const int64_t n_pieces = (end - begin + n_step - 1) / n_step;
++    if (n_pieces > 1) {
++        const int64_t mid = begin + (n_pieces + 1) / 2 * n_step;
++        ggml_tensor * a = conv_pieces(w, x, stride, dil, begin, mid, n_step);
++        ggml_tensor * b = conv_pieces(w, x, stride, dil, mid, end, n_step);
++        return ggml_concat(ctx0, a, b, 0);
++    }
++    const int64_t n_in = (end - begin - 1) * stride + dil * (w->ne[0] - 1) + 1;
++    ggml_tensor * part = ggml_view_2d(ctx0, x, n_in, x->ne[1], x->nb[1], begin * stride * ggml_element_size(x));
++    return ggml_conv_1d(ctx0, w, ggml_cont(ctx0, part), stride, 0, dil); // im2col on CUDA takes only contiguous input
++}
++
+ // x [T, IC] -> [T_out, OC], with the bias if the module has one
+ ggml_tensor * mtmd_graph_kokoro::conv(const std::string & name, ggml_tensor * x, int stride, int pad, int dil) const {
+-    ggml_tensor * y = ggml_conv_1d(ctx0, tensor(name + ".weight"), x, stride, pad, dil);
++    ggml_tensor * w = tensor(name + ".weight");
++    // ggml_conv_1d copies the kernel window of every output step into a scratch tensor (im2col), [K * IC, T_out]. For a whole
++    // segment that is the largest tensor of the graph, and a backend without fast F16 converts it to F32 in a second buffer.
++    // So a long output is computed in pieces; the result is the same. At most 64 pieces, so that the graph fits max_nodes.
++    const int64_t n_out  = (x->ne[0] + 2 * pad - dil * (w->ne[0] - 1) - 1) / stride + 1;
++    const int64_t n_step = std::max<int64_t>((n_out + 63) / 64, KOKORO_CONV_SCRATCH / (w->ne[0] * w->ne[1] * (int64_t) sizeof(ggml_fp16_t)));
++    ggml_tensor * y;
++    if (n_out <= n_step) {
++        y = ggml_conv_1d(ctx0, w, x, stride, pad, dil);
++    } else {
++        x = pad > 0 ? ggml_pad_ext(ctx0, x, pad, pad, 0, 0, 0, 0, 0, 0) : x;
++        y = conv_pieces(w, x, stride, dil, 0, n_out, n_step);
++    }
+     if (has_tensor(name + ".bias")) {
+         ggml_tensor * b = tensor(name + ".bias");
+         y = ggml_add(ctx0, y, ggml_reshape_2d(ctx0, b, 1, b->ne[0]));
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 8025617..160c50b 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -286,6 +286,7 @@ struct mtmd_graph_kokoro : mtmd_graph {
+   private:
+     ggml_tensor * tensor(const std::string & name) const;
+     bool          has_tensor(const std::string & name) const;
++    ggml_tensor * conv_pieces(ggml_tensor * w, ggml_tensor * x, int stride, int dil, int64_t begin, int64_t end, int64_t n_step) const;
+     ggml_tensor * conv(const std::string & name, ggml_tensor * x, int stride, int pad, int dil) const;
+     ggml_tensor * adain(const std::string & name, ggml_tensor * x, ggml_tensor * style) const;
+     ggml_tensor * snake(const std::string & name, ggml_tensor * x) const;
+diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
+index 3899223..3df19d8 100644
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -1174,6 +1174,9 @@ struct mtmd_model_loader {
+                     } break;
+                 case PROJECTOR_TYPE_KOKORO:
+                     {
++                        // long convolutions are computed in pieces, see models/kokoro.cpp
++                        model.max_nodes = 65536;
++
+                         hparams.audio_sample_rate = 24000;
+                     } break;
+                 case PROJECTOR_TYPE_PADDLEOCR:

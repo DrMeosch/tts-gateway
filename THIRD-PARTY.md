@@ -8,7 +8,8 @@ images.
 ## llama.cpp (`llama-server`)
 
 - Source: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), release `b12494`
-  (commit `307e3f1551c2c3c6c0560c454ab46bb64baeb2df`), built from source into `/opt/llama/bin`.
+  (commit `307e3f1551c2c3c6c0560c454ab46bb64baeb2df`), built from source into `/opt/llama/bin`
+  with the changes in [`patches/`](patches).
 - Licence: [MIT](https://github.com/ggml-org/llama.cpp/blob/b12494/LICENSE), Copyright (c) 2023-2026 The ggml
   authors.
 - Code that llama.cpp vendors and that is compiled into `llama-server`, each under its own licence (see the files in

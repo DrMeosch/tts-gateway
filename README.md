@@ -80,8 +80,32 @@ The image starts `llama-server` with:
 | `--sleep-idle-seconds 300` | After 5 idle minutes the server frees the model, the graph and the memory pool; on the GPU only the CUDA context stays. The next request reloads them first, which makes it a little slower. |
 
 Arguments after the image name are appended to the command line and override the flags above (the last value wins),
-for example `--sleep-idle-seconds 900`. A deployment that wants all layers on the GPU and no automatic fit passes `--n-gpu-layers all --fit off` after the
-image name.
+for example `--sleep-idle-seconds 900`. A deployment that wants all layers on the GPU and no automatic fit passes
+`--n-gpu-layers all --fit off` after the image name.
+
+### GPU memory of a reply
+
+The image builds llama.cpp with one change,
+[`patches/kokoro-conv-pieces.patch`](patches/kokoro-conv-pieces.patch). The vocoder's convolutions need a scratch copy
+of their input that is many times larger than the input. llama.cpp makes it for a whole segment at once, converts it to
+F32 on GPUs without fast FP16 (Maxwell, Pascal), and its memory pool keeps every buffer it ever allocated. With the
+change, a long convolution is computed in pieces of at most 16 MiB of scratch (at most 64 pieces, so a very long segment
+gets larger ones). The arithmetic is the same.
+
+GPU memory that `llama-server` allocates (all layers on the GPU, `-ub 128`), counted from its allocation calls without a
+GPU. The CUDA context comes on top, 29 MiB on a Quadro M620:
+
+| Replies | Without the change | With it |
+| --- | --- | --- |
+| Model loaded, nothing spoken | 225 MiB | 225 MiB |
+| About 400, 400 and 1,500 characters | 1,325 MiB | 456 MiB |
+| 40 replies of very different length (made-up phoneme durations) | 1,752 MiB | 480 MiB |
+| 220 characters at `speed` 0.5 | 2,461 MiB | 605 MiB |
+
+The memory grows with the longest segment in seconds, so a low `speed` needs more.
+
+Both variants are built with the change, so that the smoke test covers it. It saves GPU memory only; on an ARM CPU a reply
+took about 6 % longer (two rounds: 2 and 10 %). The sound differs only by rounding, about 67 dB below the signal.
 
 ## Image tags
 
@@ -123,6 +147,8 @@ the server has slept and reloaded the model.
 
 - [`Dockerfile`](Dockerfile): both variants. llama.cpp is fetched by its release tag and checked against the
   expected commit; the base images are pinned by digest; the model files are pinned by revision and SHA-256.
+- [`patches/`](patches): the changes to llama.cpp, applied to the checked source. A new release that a patch does not fit
+  fails the build.
 - [`build-llama-server.sh`](build-llama-server.sh): the llama.cpp build of each variant.
 - [`.github/workflows/image.yml`](.github/workflows/image.yml): builds both variants natively on GitHub-hosted
   runners (`cuda` on amd64, `cpu` on arm64), runs the smoke test on the `cpu` build, checks that the `cuda` build finds
